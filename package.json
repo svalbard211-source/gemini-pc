@@ -1,0 +1,35 @@
+{
+  "name": "gemini-pc",
+  "version": "0.1.0",
+  "description": "Chat with Gemini about the files of a folder, from your browser, with your Google account (no API key). Uses Antigravity CLI. Not a Google product.",
+  "keywords": ["gemini", "antigravity", "agy", "acp", "agent-client-protocol", "ai", "agent", "local"],
+  "license": "MIT",
+  "author": "Gemini PC contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/svalbard211-source/gemini-pc.git"
+  },
+  "bin": {
+    "gemini-pc": "bin/gemini-pc.js"
+  },
+  "main": "src/server.js",
+  "files": [
+    "bin/",
+    "src/",
+    "public/",
+    "start-windows.cmd",
+    "start-mac.command",
+    "start-linux.sh",
+    "LICENSE",
+    "README.md",
+    "README.fr.md"
+  ],
+  "scripts": {
+    "start": "node bin/gemini-pc.js",
+    "demo": "node bin/gemini-pc.js --demo",
+    "test": "node test/run.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

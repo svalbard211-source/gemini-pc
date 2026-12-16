@@ -1,0 +1,23 @@
+# dependencies
+node_modules/
+
+# secrets
+.env
+.env.*
+*.pem
+*.key
+credentials*.json
+oauth*.json
+
+# logs and local data (never commit conversations)
+*.log
+logs/
+data/
+donnees/
+tmp/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
