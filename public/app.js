@@ -118,6 +118,8 @@
 
   // ---------- helpers ----------
   const $ = id => document.getElementById(id);
+  // Keys that come from the agent (status, kind, stop reason) are looked up as own keys only.
+  const pick = (table, key) => typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined;
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -127,46 +129,65 @@
   }
 
   // ---------- Markdown (escape first, then add a small set of known tags) ----------
-  const LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+/;
-  const SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+  // Every pattern below runs in linear time: the text comes from the agent and can be anything.
+  const LIST = /^( *)([-*+]|\d{1,9}[.)])[ \t]+/;
+  const MAX_DEPTH = 20;          // nested quotes / lists; deeper levels are shown as plain text
+  const MAX_URL = 2048;
 
   function markdown(src) {
-    return blocks(String(src).replace(/\u0000/g, '').replace(/\r\n?/g, '\n').split('\n'));
+    return blocks(String(src).replace(/\u0000/g, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'), 0);
   }
 
-  function blocks(lines) {
+  const indentOf = line => line.length - line.trimStart().length;
+
+  // "# Title ##" -> "Title" (closing hashes only when they follow a space).
+  function headingText(s) {
+    let t = s.trimEnd(), e = t.length;
+    while (e > 0 && t[e - 1] === '#') e--;
+    if (e === 0) return '';
+    return e < t.length && /\s/.test(t[e - 1]) ? t.slice(0, e).trimEnd() : t;
+  }
+
+  function isSeparator(line) {
+    if (!line.includes('-')) return false;
+    return cells(line).every(c => /^:?-+:?$/.test(c));
+  }
+
+  function blocks(lines, depth) {
     let out = '', i = 0, para = [];
     const flush = () => { if (para.length) { out += '<p>' + para.map(inline).join('<br>') + '</p>'; para = []; } };
+    const nested = depth < MAX_DEPTH;
     while (i < lines.length) {
       const line = lines[i];
-      let m = line.match(/^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/);
+      let m = line.match(/^ {0,3}(`{3,}|~{3,})[ ]*([\w+#.-]*)/);
       if (m) {
         flush();
-        const close = new RegExp('^\\s{0,3}' + (m[1][0] === '`' ? '`' : '~') + '{' + m[1].length + ',}\\s*$');
+        const fence = m[1][0], size = m[1].length;
+        const closes = l => { const t = l.trim(); return indentOf(l) <= 3 && t.length >= size && [...t].every(c => c === fence); };
         const code = [];
         i++;
-        while (i < lines.length && !close.test(lines[i])) code.push(lines[i++]);
+        while (i < lines.length && !closes(lines[i])) code.push(lines[i++]);
         i++;
         out += codeBlock(code.join('\n'), m[2]);
         continue;
       }
       if (!line.trim()) { flush(); i++; continue; }
-      if ((m = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/))) {
+      if ((m = line.match(/^ {0,3}(#{1,6})(?:[ ]+(.*))?$/))) {
         flush();
         const level = Math.min(6, m[1].length + 2);
-        out += `<h${level}>${inline(m[2])}</h${level}>`;
+        out += `<h${level}>${inline(headingText(m[2] || ''))}</h${level}>`;
         i++; continue;
       }
-      if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { flush(); out += '<hr>'; i++; continue; }
-      if (/^\s{0,3}>/.test(line)) {
+      if (/^ {0,3}([-*_])(?:[ ]*\1){2,}[ ]*$/.test(line)) { flush(); out += '<hr>'; i++; continue; }
+      if (nested && /^ {0,3}>/.test(line)) {
         flush();
         const quote = [];
-        while (i < lines.length && /^\s{0,3}>/.test(lines[i])) quote.push(lines[i++].replace(/^\s{0,3}>\s?/, ''));
-        out += '<blockquote>' + blocks(quote) + '</blockquote>';
+        while (i < lines.length && /^ {0,3}>/.test(lines[i])) quote.push(lines[i++].replace(/^ {0,3}> ?/, ''));
+        out += '<blockquote>' + blocks(quote, depth + 1) + '</blockquote>';
         continue;
       }
-      if (LIST.test(line)) { flush(); const r = list(lines, i); out += r.html; i = r.next; continue; }
-      if (line.includes('|') && i + 1 < lines.length && lines[i + 1].includes('|') && SEP.test(lines[i + 1])) {
+      if (nested && LIST.test(line)) { flush(); const r = list(lines, i, depth); out += r.html; i = r.next; continue; }
+      if (line.includes('|') && i + 1 < lines.length && lines[i + 1].includes('|') && isSeparator(lines[i + 1])) {
         flush(); const r = table(lines, i); out += r.html; i = r.next; continue;
       }
       para.push(line.trim());
@@ -176,7 +197,7 @@
     return out;
   }
 
-  function list(lines, i) {
+  function list(lines, i, depth) {
     const first = lines[i].match(LIST);
     const indent = first[1].length;
     const ordered = /\d/.test(first[2]);
@@ -187,23 +208,22 @@
       const line = lines[i];
       const m = line.match(LIST);
       if (sameKind(m)) { items.push([line.slice(m[0].length)]); contentIndent = m[0].length; i++; continue; }
-      const ind = line.match(/^\s*/)[0].length;
       if (!line.trim()) {
         let j = i + 1;
         while (j < lines.length && !lines[j].trim()) j++;
-        if (j < lines.length && (sameKind(lines[j].match(LIST)) || lines[j].match(/^\s*/)[0].length > indent)) {
+        if (j < lines.length && (sameKind(lines[j].match(LIST)) || indentOf(lines[j]) > indent)) {
           items[items.length - 1].push(''); i++; continue;
         }
         break;
       }
-      if (ind > indent) { items[items.length - 1].push(line.replace(new RegExp('^\\s{0,' + contentIndent + '}'), '')); i++; continue; }
+      if (indentOf(line) > indent) { items[items.length - 1].push(line.slice(Math.min(contentIndent, indentOf(line)))); i++; continue; }
       break;
     }
     const start = ordered ? parseInt(first[2], 10) : 1;
     const tag = ordered ? 'ol' : 'ul';
     let html = `<${tag}${ordered && start !== 1 ? ` start="${start}"` : ''}>`;
     for (const item of items) {
-      let inner = blocks(item);
+      let inner = blocks(item, depth + 1);
       if (inner.startsWith('<p>')) { const end = inner.indexOf('</p>'); inner = inner.slice(3, end) + inner.slice(end + 4); }
       html += '<li>' + inner + '</li>';
     }
@@ -234,26 +254,64 @@
     return `<div class="code"><button type="button" class="copy" aria-label="${esc(T.copyCode)}">${esc(T.copy)}</button><pre><code${cls}>${esc(code)}</code></pre></div>`;
   }
 
+  // `code` spans: a run of N backticks closed by the next run of exactly N backticks.
+  function codeSpans(text, keep) {
+    let out = '', from = 0, i = 0;
+    const noCloser = new Set();   // run lengths with no closing run further on
+    while ((i = text.indexOf('`', i)) >= 0) {
+      let k = i;
+      while (text[k] === '`') k++;
+      const size = k - i;
+      let close = -1;
+      if (!noCloser.has(size)) {
+        for (let p = text.indexOf('`', k); p >= 0; p = text.indexOf('`', p)) {
+          let q = p;
+          while (text[q] === '`') q++;
+          if (q - p === size) { close = p; break; }
+          p = q;
+        }
+        if (close < 0) noCloser.add(size);
+      }
+      if (close < 0 || !text.slice(k, close).trim()) { i = k; continue; }
+      out += text.slice(from, i) + keep('<code>' + esc(text.slice(k, close)) + '</code>');
+      i = from = close + size;
+    }
+    return out + text.slice(from);
+  }
+
+  // Splits trailing punctuation off a bare URL (already escaped), without a backtracking pattern.
+  const TRAIL_ENTITIES = ['&quot;', '&#39;', '&gt;'];
+  function splitUrl(url) {
+    let end = url.length;
+    for (;;) {
+      const entity = TRAIL_ENTITIES.find(e => url.endsWith(e, end));
+      if (entity) { end -= entity.length; continue; }
+      if (end > 0 && '.,;:!?)]'.includes(url[end - 1])) { end--; continue; }
+      break;
+    }
+    return [url.slice(0, end), url.slice(end)];
+  }
+
   function inline(text) {
     const kept = [];
     const keep = html => '\u0000' + (kept.push(html) - 1) + '\u0000';
-    let s = text.replace(/(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g, (_, f, c) => keep('<code>' + esc(c) + '</code>'));
-    s = esc(s);
-    const link = (label, url) => keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    let s = esc(codeSpans(text, keep));
+    const link = (label, url) => url.length > MAX_URL ? null : keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
     // Only http(s) links; the URL is already escaped, so it cannot leave the attribute.
-    s = s.replace(/\[([^\]\n\u0000]+)\]\((https?:\/\/[^\s()\u0000]+(?:\([^\s()\u0000]*\)[^\s()\u0000]*)*)\)/g, (_, label, url) => link(label, url));
-    s = s.replace(/(^|[\s(])(https?:\/\/[^\s<>\u0000]+)/g, (_, before, url) => {
-      const trail = url.match(/(?:&quot;|&#39;|&gt;|[.,;:!?)\]])+$/);
-      const end = trail ? trail[0] : '';
-      const clean = end ? url.slice(0, -end.length) : url;
-      return clean.length > 8 ? before + link(clean, clean) + end : before + url;
+    s = s.replace(/\[([^[\]\n\u0000]{1,500})\]\((https?:\/\/[^\s()\u0000]+(?:\([^\s()\u0000]*\)[^\s()\u0000]*)*)\)/g, (m0, label, url) => link(label, url) || m0);
+    s = s.replace(/(^|[\s(])(https?:\/\/[^\s<>\u0000]+)/g, (m0, before, url) => {
+      const [clean, end] = splitUrl(url);
+      const a = clean.length > 8 ? link(clean, clean) : null;
+      return a ? before + a + end : m0;
     });
+    // The body of each pair never crosses another opening delimiter, so a lone opener costs
+    // only the distance to the next one (linear overall).
     s = s
-      .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, '<strong>$1</strong>')
-      .replace(/(^|[^\w])__(?=\S)([\s\S]*?\S)__(?!\w)/g, '$1<strong>$2</strong>')
-      .replace(/(^|[^*\w])\*(?=[^\s*])([^*]*?[^\s*])?\*(?![*\w])/g, (m0, b, c, off, all) => c === undefined ? m0 : b + '<em>' + c + '</em>')
+      .replace(/\*\*(?=\S)((?:[^*]|\*(?!\*))*?\S)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^\w])__(?=\S)((?:[^_]|_(?!_))*?\S)__(?!\w)/g, '$1<strong>$2</strong>')
+      .replace(/(^|[^*\w])\*(?=[^\s*])([^*]*?[^\s*])?\*(?![*\w])/g, (m0, b, c) => c === undefined ? m0 : b + '<em>' + c + '</em>')
       .replace(/(^|[^\w])_(?=[^\s_])([^_]*?[^\s_])?_(?!\w)/g, (m0, b, c) => c === undefined ? m0 : b + '<em>' + c + '</em>')
-      .replace(/~~(?=\S)([\s\S]*?\S)~~/g, '<del>$1</del>');
+      .replace(/~~(?=\S)((?:[^~]|~(?!~))*?\S)~~/g, '<del>$1</del>');
     return s.replace(/\u0000(\d+)\u0000/g, (_, n) => kept[n]);
   }
 
@@ -330,8 +388,9 @@
   const thread = $('thread'), scroller = $('scroller'), input = $('input'), sendBtn = $('send'), stopBtn = $('stop');
   let state = { phase: 'starting', busy: false, error: null };
   let offline = false, failures = 0, prefilled = false, sending = false;
+  let replayed = false;   // true once the history of the conversation has been received
   let cur = {};
-  let tools = {}, asks = {};
+  let tools = new Map(), asks = new Map();   // agent ids are only used as Map keys
 
   const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
   const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
@@ -359,7 +418,12 @@
   function handle(ev) {
     switch (ev.type) {
       case 'state': state = ev.state || state; render(); break;
-      case 'clear': thread.textContent = ''; tools = {}; asks = {}; cur = {}; render(); break;
+      case 'clear':
+        thread.textContent = ''; tools.clear(); asks.clear(); cur = {};
+        if (replayed) prefilled = false;   // "New chat": offer the demo request again
+        render();
+        break;
+      case 'history_end': replayed = true; render(); break;
       case 'truncated': add(el('div', 'info', T.truncated)); break;
       case 'user': cur = {}; add(el('div', 'user', ev.text)); toBottom(); break;
       case 'thought': {
@@ -390,34 +454,48 @@
         head.appendChild(el('span', 'dot')).setAttribute('aria-hidden', 'true');
         const title = head.appendChild(el('span', 'title'));
         const st = head.appendChild(el('span', 'st'));
-        tools[ev.id] = { card, title, st, content: null };
-        updateTool(tools[ev.id], ev);
+        const t = { card, title, st, content: null, status: '' };
+        tools.set(ev.id, t);
+        updateTool(t, ev);
+        // An approval for this very action is already on screen: show only that card.
+        for (const a of asks.values()) if (!a.answered && a.toolId === ev.id) { a.tool = t; card.classList.add('hidden'); }
         break;
       }
       case 'tool_update': {
-        const t = tools[ev.id];
+        const t = tools.get(ev.id);
         if (t) updateTool(t, ev);
         break;
       }
       case 'permission': renderAsk(ev); break;
       case 'permission_done': {
-        const a = asks[JSON.stringify(ev.id)];
-        if (!a) break;
-        a.card.classList.add('done');
-        a.buttons.replaceWith(el('div', 'answer', ev.optionId ? T.answered(T.options[ev.kind] || ev.name || ev.optionId) : T.cancelled));
+        const a = asks.get(JSON.stringify(ev.id));
+        if (!a || a.answered) break;
+        a.answered = true;
+        const answer = el('div', 'answer', ev.optionId ? T.answered(pick(T.options, ev.kind) || ev.name || ev.optionId) : T.cancelled);
+        if (a.tool) {
+          // Merge: the tool card comes back with the answer, the approval card goes away.
+          a.tool.card.appendChild(answer);
+          a.tool.card.classList.remove('hidden');
+          a.card.remove();
+        } else {
+          a.card.classList.add('done');
+          a.buttons.replaceWith(answer);
+        }
         break;
       }
       case 'error': cur = {}; renderError(ev); break;
-      case 'end': cur = {}; if (T.end[ev.reason]) add(el('div', 'info', T.end[ev.reason])); break;
+      case 'end': { cur = {}; const text = pick(T.end, ev.reason); if (text) add(el('div', 'info', text)); break; }
     }
   }
 
+  const TOOL_STATES = ['pending', 'in_progress', 'completed', 'failed'];
   function updateTool(t, ev) {
     if (ev.title) t.title.textContent = ev.title;
     else if (!t.title.textContent) t.title.textContent = ev.kind || '…';
     if (ev.status) {
-      t.card.className = 'tool ' + ev.status;
-      t.st.textContent = T.toolStatus[ev.status] || ev.status;
+      t.card.classList.remove(...TOOL_STATES);
+      if (TOOL_STATES.includes(ev.status)) t.card.classList.add(ev.status);
+      t.st.textContent = pick(T.toolStatus, ev.status) || String(ev.status);
     }
     if ((ev.content && ev.content.length) || (!t.content && ev.locations && ev.locations.length)) {
       const box = renderContent(ev.content, ev.locations);
@@ -430,19 +508,19 @@
     box.appendChild(el('div', 'title', T.planTitle));
     const ol = box.appendChild(el('ol'));
     for (const e of entries) {
-      const li = ol.appendChild(el('li', e.status));
+      const li = ol.appendChild(el('li', ['pending', 'in_progress', 'completed'].includes(e.status) ? e.status : ''));
       li.appendChild(el('span', 'mark', e.status === 'completed' ? '✓' : e.status === 'in_progress' ? '▸' : '○')).setAttribute('aria-hidden', 'true');
-      li.appendChild(el('span', '', e.content));
-      li.appendChild(el('span', 'st', T.planStatus[e.status] || e.status));
+      li.appendChild(el('span', 'text', e.content));
+      li.appendChild(el('span', 'st', pick(T.planStatus, e.status) || String(e.status)));
     }
   }
 
   function renderAsk(ev) {
     cur.bubble = null; cur.thought = null;
     const tool = ev.tool || {};
-    // The approval card shows the details: do not repeat them in the tool card above.
-    const known = tools[tool.id];
-    if (known && known.content) { known.content.remove(); known.content = null; }
+    // The approval card shows the details: hide the tool card of the same action until the answer.
+    const known = tools.get(tool.id);
+    if (known) known.card.classList.add('hidden');
     const card = el('div', 'ask');
     card.setAttribute('role', 'group');
     card.setAttribute('aria-label', T.askGroup);
@@ -451,8 +529,9 @@
     if (content) card.appendChild(content);
     const buttons = card.appendChild(el('div', 'buttons'));
     for (const o of ev.options || []) {
-      const cls = o.kind === 'allow_once' ? 'allow' : o.kind.startsWith('allow') ? 'always' : 'reject';
-      const b = buttons.appendChild(el('button', cls, T.options[o.kind] || o.name));
+      const kind = String(o.kind || '');
+      const cls = kind === 'allow_once' ? 'allow' : kind.startsWith('allow') ? 'always' : 'reject';
+      const b = buttons.appendChild(el('button', cls, pick(T.options, kind) || o.name));
       b.type = 'button';
       b.onclick = async () => {
         for (const x of buttons.querySelectorAll('button')) x.disabled = true;
@@ -460,7 +539,7 @@
         if (!r.ok && r.status !== 404) { for (const x of buttons.querySelectorAll('button')) x.disabled = false; notice(T.sendFailed); }
       };
     }
-    asks[JSON.stringify(ev.id)] = { card, buttons };
+    asks.set(JSON.stringify(ev.id), { card, buttons, toolId: tool.id, tool: known || null, answered: false });
     add(card);
     card.scrollIntoView({ block: 'nearest' });
     const first = buttons.querySelector('button');
@@ -486,14 +565,18 @@
   // ---------- panels, status, buttons ----------
   function render() {
     const phase = state.phase;
-    $('status').textContent = offline ? T.status.offline : state.busy ? T.status.busy : T.status[phase] || phase;
+    $('status').textContent = offline ? T.status.offline : state.busy ? T.status.busy : pick(T.status, phase) || phase;
     $('new').disabled = phase !== 'ready' || state.busy;
     stopBtn.classList.toggle('hidden', !state.busy);
     updateSend();
     renderPanel();
     if (!hasContent() && !$('welcome')) renderWelcome();
     else if ($('welcome')) { $('welcome').remove(); renderWelcome(); }
-    if (cfg.demo && phase === 'ready' && !prefilled && !hasContent()) { prefilled = true; input.value = T.demoPrompt; autosize(); updateSend(); }
+    // Demo: type the sample request, but only once the history is known and the chat is empty.
+    if (cfg.demo && replayed && phase === 'ready' && !state.busy && !prefilled && !hasContent()) {
+      prefilled = true;
+      if (!input.value.trim()) { input.value = T.demoPrompt; autosize(); updateSend(); }
+    }
   }
 
   function updateSend() {
@@ -537,14 +620,14 @@
     } else if (phase === 'login' || phase === 'logging_in') {
       const waiting = phase === 'logging_in';
       html = `<h2>${esc(T.loginTitle)}</h2><p>${esc(T.loginText)}</p>`
-        + (err.kind ? `<p class="err">${esc(T.kind[err.kind] || '')}</p>${details}` : '')
+        + (err.kind ? `<p class="err">${esc(pick(T.kind, err.kind) || '')}</p>${details}` : '')
         + `<button type="button" class="primary" data-action="login"${waiting ? ' disabled' : ''}>${esc(waiting ? T.loginWaiting : T.loginButton)}</button>`
         + `<p class="small">${T.loginAlt} <button type="button" class="pill" data-action="retry">${esc(T.retry)}</button></p>`;
     } else if (phase === 'error') {
-      html = `<h2>${esc(T.errorTitle)}</h2><p class="err">${esc(T.kind[err.kind] || T.err.generic)}</p>${details}`
+      html = `<h2>${esc(T.errorTitle)}</h2><p class="err">${esc(pick(T.kind, err.kind) || T.err.generic)}</p>${details}`
         + `<button type="button" class="primary" data-action="retry">${esc(T.retry)}</button>`;
     } else if (phase === 'restarting' && err.kind) {
-      html = `<p class="err">${esc(T.kind[err.kind] || T.err.generic)} ${err.retryIn ? esc(T.retryIn(err.retryIn)) : ''}</p>${details}`;
+      html = `<p class="err">${esc(pick(T.kind, err.kind) || T.err.generic)} ${err.retryIn ? esc(T.retryIn(err.retryIn)) : ''}</p>${details}`;
     }
     const key = html;
     if (panel.dataset.key === key) return;   // avoid redrawing (and losing focus) for nothing
@@ -641,7 +724,7 @@
 
   function connect() {
     const es = new EventSource('/events?token=' + encodeURIComponent(cfg.token));
-    es.onopen = () => { failures = 0; offline = false; render(); };
+    es.onopen = () => { failures = 0; offline = false; replayed = false; render(); };
     es.onmessage = m => { let ev; try { ev = JSON.parse(m.data); } catch { return; } handle(ev); };
     es.onerror = () => {
       offline = true;

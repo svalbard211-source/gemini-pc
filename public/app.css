@@ -72,7 +72,8 @@ details.thought .body { white-space: pre-wrap; margin-top: 4px; }
 .plan ol { margin: 4px 0 0; padding-left: 0; list-style: none; }
 .plan li { display: flex; gap: 8px; }
 .plan .mark { flex: 0 0 auto; width: 1.2em; text-align: center; }
-.plan li.completed { color: var(--muted); text-decoration: line-through; }
+.plan li.completed { color: var(--muted); }
+.plan li.completed .text { text-decoration: line-through; }
 .plan li.in_progress .mark { color: var(--accent); }
 .plan .st { color: var(--muted); font-size: 12px; margin-left: auto; padding-left: 8px; white-space: nowrap; }
 
@@ -109,7 +110,8 @@ details.thought .body { white-space: pre-wrap; margin-top: 4px; }
 .ask .reject { background: none; border-color: var(--border); }
 .ask.done { border-color: var(--border); }
 .ask.done .content { opacity: .75; }
-.ask .answer { color: var(--muted); font-size: 13px; }
+.ask .answer, .tool .answer { color: var(--muted); font-size: 13px; }
+.tool .answer { margin-top: 6px; }
 
 .info { color: var(--muted); font-size: 13px; text-align: center; }
 .error { border: 1px solid var(--bad); border-radius: 10px; padding: 8px 12px; font-size: 14px; }
@@ -117,7 +119,10 @@ details.thought .body { white-space: pre-wrap; margin-top: 4px; }
 .error pre { white-space: pre-wrap; font-size: 12px; margin-top: 6px; }
 
 footer { padding: 8px 16px 12px; }
-.panel { max-width: 820px; margin: 0 auto 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; overflow-wrap: anywhere; }
+.panel { max-width: 820px; margin: 0 auto 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; }
+/* With a panel open (agy missing, sign-in, error), keep the title above it visible. */
+main:has(+ footer .panel:not(.hidden)) { min-height: 90px; }
+main:has(+ footer .panel:not(.hidden)) .welcome { margin-top: 2vh; }
 .panel h2 { margin: 0 0 6px; font-size: 17px; font-weight: 600; }
 .panel p { margin: 6px 0; }
 .panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
@@ -128,6 +133,9 @@ footer { padding: 8px 16px 12px; }
 .notice { max-width: 820px; margin: 0 auto 8px; color: var(--warn); font-size: 13px; text-align: center; }
 .composer { max-width: 820px; margin: 0 auto; display: flex; align-items: flex-end; gap: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 26px; padding: 6px 6px 6px 18px; }
 .composer:focus-within { border-color: var(--muted); }
+/* The focus ring follows the rounded field, not the square text area inside it. */
+.composer:has(textarea:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+textarea:focus-visible { outline: none; }
 textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: none; color: var(--text); font: inherit; max-height: 200px; padding: 7px 0; }
 textarea::placeholder { color: var(--muted); opacity: 1; }
 .round { width: 38px; height: 38px; flex: 0 0 auto; border-radius: 50%; border: 0; display: flex; align-items: center; justify-content: center; }
@@ -143,4 +151,7 @@ textarea::placeholder { color: var(--muted); opacity: 1; }
   .user { max-width: 92%; }
   .welcome { margin-top: 4vh; }
   .welcome h2 { font-size: 24px; }
+  .ask { padding: 10px 12px; }
+  .ask .buttons { gap: 6px; }
+  .ask .buttons button { padding: 5px 10px; font-size: 13px; }
 }

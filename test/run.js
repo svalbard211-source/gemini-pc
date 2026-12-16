@@ -13,13 +13,15 @@ const BIN = path.join(ROOT, 'bin', 'gemini-pc.js');
 const FAKE = path.join(__dirname, 'fake-agent.js');
 let failed = 0;
 
+const randomPort = () => 20000 + Math.floor(Math.random() * 20000);
+
 function startServer(args, env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-pc-test-'));
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const child = spawn(process.execPath, [BIN, '--no-open', '--port', String(port), '--dir', dir, '--lang', 'en', ...args], {
+  const child = spawn(process.execPath, [BIN, '--no-open', '--port', String(randomPort()), '--dir', dir, '--lang', 'en', ...args], {
     env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
+  const server = { child, dir, get output() { return out; } };
   child.stderr.on('data', d => { out += d; });
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('server did not start: ' + out)), 10000);
@@ -27,10 +29,39 @@ function startServer(args, env = {}) {
     child.stdout.on('data', d => {
       out += d;
       const m = out.match(/http:\/\/127\.0\.0\.1:(\d+)\//);
-      if (m) { clearTimeout(timer); resolve({ child, port: Number(m[1]), dir }); }
+      if (m && !server.port) { clearTimeout(timer); server.port = Number(m[1]); resolve(server); }
     });
     child.on('exit', code => reject(new Error('server exited ' + code + ': ' + out)));
   });
+}
+
+// Runs the command line to its end (for options that make it exit at once).
+function runCli(args) {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, [BIN, '--no-open', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', d => { out += d; });
+    child.stderr.on('data', d => { out += d; });
+    const timer = setTimeout(() => child.kill(), 10000);
+    child.on('exit', code => { clearTimeout(timer); resolve({ code, out }); });
+  });
+}
+
+function occupy(port) {
+  return new Promise(resolve => {
+    const srv = http.createServer().once('error', () => resolve(null)).listen(port, '127.0.0.1', () => resolve(srv));
+  });
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// The Markdown renderer of the page, taken out of public/app.js to run it here.
+function loadMarkdown() {
+  const src = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
+  const a = src.indexOf('// ---------- Markdown'), b = src.indexOf('// ---------- simple line diff');
+  assert.ok(a > 0 && b > a, 'Markdown section markers');
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  return new Function('esc', 'T', src.slice(a, b) + '\nreturn markdown;')(esc, { copy: 'Copy', copyCode: 'Copy the code' });
 }
 
 function request(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
@@ -103,8 +134,87 @@ async function test(name, fn) {
 }
 
 async function main() {
+  // ---------- page Markdown: no slow pattern, bounded nesting ----------
+  await test('Markdown: linear time on hostile text (50,000 characters, < 50 ms each)', async () => {
+    const md = loadMarkdown();
+    const N = 50000;
+    const cases = {
+      'URL + dots': ' http://a' + '.'.repeat(N) + 'x',
+      'URL + entities': ' http://a' + '&gt;'.repeat(N / 4),
+      'brackets': '['.repeat(N),
+      'link parens': '[a](http://x' + '(a)'.repeat(N / 3),
+      'backtick runs': Array.from({ length: 300 }, (_, i) => '`'.repeat(i + 1) + 'a').join('').slice(0, N),
+      'bold': '**a '.repeat(N / 4),
+      'underscores': ' __a'.repeat(N / 4),
+      'italic': '*a '.repeat(N / 3),
+      'strike': '~~a '.repeat(N / 4),
+      'heading spaces': '# a' + ' '.repeat(N) + 'b',
+      'heading hashes': '# a' + ' #'.repeat(N / 2) + 'b',
+      'rule': '- '.repeat(N / 2) + 'x',
+      'table separator': 'a|b\n' + ' '.repeat(N) + '|x',
+      'table dashes': 'a|b\n|' + '- '.repeat(N / 2) + '|x',
+      'quotes': '>'.repeat(N),
+      'nested lists': '- '.repeat(N / 2) + 'x',
+      'mixed': '*_`[~'.repeat(N / 5),
+    };
+    for (const [name, text] of Object.entries(cases)) {
+      let best = Infinity;
+      for (let k = 0; k < 2; k++) {
+        const t = process.hrtime.bigint();
+        md(text);
+        best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6);
+      }
+      assert.ok(best < 50, `${name}: ${best.toFixed(1)} ms`);
+    }
+    const deep = md('>'.repeat(100) + ' x');
+    assert.strictEqual((deep.match(/<blockquote>/g) || []).length, 20, 'quotes stop at 20 levels');
+    const list = md(Array.from({ length: 40 }, (_, i) => ' '.repeat(i * 2) + '- item').join('\n'));
+    assert.strictEqual((list.match(/<ul>/g) || []).length, 20, 'lists stop at 20 levels');
+    assert.strictEqual(md('see http://example.com/a.'), '<p>see <a href="http://example.com/a" target="_blank" rel="noopener noreferrer">http://example.com/a</a>.</p>');
+    assert.ok(!md(' http://a' + 'b'.repeat(3000)).includes('<a '), 'URL longer than 2048 characters not linked');
+    assert.strictEqual(md('**a *b* c** `x` ~~d~~'), '<p><strong>a <em>b</em> c</strong> <code>x</code> <del>d</del></p>');
+  });
+
+  // ---------- command line ----------
+  await test('invalid port: clear message, no crash', async () => {
+    for (const v of ['0', '70000', 'abc']) {
+      const r = await runCli(['--port', v, '--demo', '--lang', 'en']);
+      assert.strictEqual(r.code, 2, v);
+      assert.match(r.out, /Invalid port: .*between 1 and 65535/, v);
+    }
+    const busy = await occupy(65535);
+    if (busy) {
+      const r = await runCli(['--port', '65535', '--demo', '--lang', 'en']);
+      busy.close();
+      assert.strictEqual(r.code, 1);
+      assert.match(r.out, /No free port between 65535 and 65535/);
+    }
+  });
+
+  await test('port taken: next port used, agent started only once', async () => {
+    let base, blocker;
+    for (let k = 0; k < 10 && !blocker; k++) { base = randomPort(); blocker = await occupy(base); }
+    const blocker2 = await occupy(base + 1);
+    const logFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-pc-log-')), 'debug.log');
+    const srv = await startServer(['--agy', FAKE, '--port', String(base), '--log', logFile]);
+    try {
+      assert.strictEqual(srv.port, blocker2 ? base + 2 : base + 1);
+      const tk = await token(srv.port);
+      const e = events(srv.port, tk);
+      await e.waitFor(x => x.type === 'state' && x.state.phase === 'ready', 'ready');
+      await sleep(500);
+      e.close();
+      const starts = fs.readFileSync(logFile, 'utf8').split('\n').filter(l => / agent: /.test(l));
+      assert.strictEqual(starts.length, 1, 'agent starts: ' + starts.length);
+    } finally {
+      srv.child.kill(); blocker.close(); if (blocker2) blocker2.close();
+    }
+  });
+
   // ---------- with the fake agent ----------
-  const s = await startServer(['--agy', FAKE], { GEMINI_API_KEY: 'must-not-leak', GOOGLE_CLOUD_PROJECT: 'x', FAKE_REQUIRE_AUTH: '1' });
+  const s = await startServer(['--agy', FAKE], {
+    GEMINI_API_KEY: 'must-not-leak', GOOGLE_CLOUD_PROJECT: 'my-project', GOOGLE_CLOUD_LOCATION: 'us-central1', FAKE_REQUIRE_AUTH: '1',
+  });
   const { port } = s;
   let tok, ev;
   try {
@@ -156,6 +266,8 @@ async function main() {
       assert.ok(!text.text.includes('�'), 'no replacement character');
       assert.ok(text.text.includes('[cle:absente]'), 'API key removed from the agent environment');
       assert.ok(text.text.includes('[client:gemini-pc]'), 'clientInfo sent');
+      assert.ok(text.text.includes('[projet:my-project]'), 'GOOGLE_CLOUD_PROJECT kept');
+      assert.ok(text.text.includes('[lieu:absent]'), 'other GOOGLE_CLOUD_* variables removed');
       await ev.waitFor(e => e.type === 'tool' && e.title === 'Écrire notes.txt', 'tool');
       await ev.waitFor(e => e.type === 'state' && e.state.busy === true, 'busy state');
     });
@@ -189,8 +301,11 @@ async function main() {
 
     await test('history replayed to a new page, chunks merged', async () => {
       const ev2 = events(port, tok);
-      await ev2.waitFor(e => e.type === 'end' && e.reason === 'cancelled', 'replayed end');
+      await ev2.waitFor(e => e.type === 'history_end', 'history_end');
       assert.ok(ev2.list.some(e => e.type === 'text' && e.text.includes('Café déjà prêt')));
+      const types = ev2.list.map(e => e.type);
+      assert.strictEqual(types.indexOf('history_end'), types.length - 1, 'history_end comes after the history');
+      assert.ok(types.indexOf('end') >= 0 && types.indexOf('end') < types.indexOf('history_end'));
       ev2.close();
     });
 
@@ -211,6 +326,8 @@ async function main() {
       const t2 = await token(missing.port);
       const e2 = events(missing.port, t2);
       await e2.waitFor(e => e.type === 'state' && e.state.phase === 'not_found', 'not_found');
+      assert.match(missing.output, /Antigravity CLI \(the agy command\) was not found/, 'console message');
+      assert.match(missing.output, /install\.(sh|ps1)/, 'install command in the console');
       assert.strictEqual((await post(missing.port, t2, '/retry')).status, 200);
       assert.strictEqual((await request(missing.port)).status, 200);
       assert.strictEqual((await post(missing.port, t2, '/send', { text: 'x' })).status, 409);
@@ -236,8 +353,19 @@ async function main() {
   } finally { crash.child.kill(); }
 
   // ---------- demo mode ----------
-  const demo = await startServer(['--demo', '--lang', 'fr']);
+  // A folder name with "$&", "$'" and "$$" must reach the page as it is (no replacement pattern).
+  const oddDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-pc-dollar-')), "a$&b$'c$$d$`e");
+  fs.mkdirSync(oddDir);
+  const demo = await startServer(['--demo', '--lang', 'fr', '--dir', oddDir]);
   try {
+    await test('folder name with $ patterns shown as it is', async () => {
+      const r = await request(demo.port);
+      const meta = r.body.match(/name="gemini-pc-config" content="([^"]+)"/)[1];
+      const cfg = JSON.parse(meta.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
+      assert.strictEqual(cfg.dir, oddDir);
+      assert.strictEqual((r.body.match(/<meta name="gemini-pc-config"/g) || []).length, 1);
+    });
+
     await test('demo: scripted conversation in French with a diff to approve', async () => {
       const t4 = await token(demo.port);
       const e4 = events(demo.port, t4);

@@ -43,7 +43,7 @@ async function prompt(id, text) {
   update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Je réfléchis…' } });
   update({ sessionUpdate: 'plan', entries: [{ content: 'Étape un', priority: 'high', status: 'in_progress' }, { content: 'Étape deux', priority: 'low', status: 'pending' }] });
   const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.ANTIGRAVITY_API_KEY ? 'presente' : 'absente';
-  await splitWrite({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Café déjà prêt ✓ [cle:${key}] [client:${clientName}] ` } } } }, 'é');
+  await splitWrite({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Café déjà prêt ✓ [cle:${key}] [client:${clientName}] [projet:${process.env.GOOGLE_CLOUD_PROJECT || '-'}] [lieu:${process.env.GOOGLE_CLOUD_LOCATION ? 'present' : 'absent'}] ` } } } }, 'é');
   update({ sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'Écrire notes.txt', kind: 'edit', status: 'pending' });
   const outcome = await ask({
     toolCallId: 'tc1', title: 'Écrire notes.txt', kind: 'edit', status: 'pending',

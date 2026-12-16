@@ -12,20 +12,25 @@ Gemini PC is a small local page on top of **Antigravity CLI**, Google's official
 
 ## Install (3 steps)
 
-1. **Install Node.js** 18 or newer: <https://nodejs.org> (the "LTS" button).
+1. **Install Node.js** 20 or newer: <https://nodejs.org> (the "LTS" button).
 2. **Install Antigravity CLI and sign in once.**
    - Windows (PowerShell): `irm https://antigravity.google/cli/install.ps1 | iex`
    - macOS / Linux (Terminal): `curl -fsSL https://antigravity.google/cli/install.sh | bash`
 
    Then type `agy` and sign in with your Google account in the browser window that opens. You can close it afterwards.
 3. **Start Gemini PC**, either way:
-   - **Double-click** (no terminal): [download the ZIP](../../archive/refs/heads/main.zip), unzip it, then double-click `start-windows.cmd`, `start-mac.command` or `start-linux.sh`. Gemini works in your **Documents** folder.
+   - **Double-click** (no terminal): [download the ZIP](../../archive/refs/heads/main.zip), unzip it, then double-click `start-windows.cmd`, `start-mac.command` or `start-linux.sh`. Gemini works in your **Documents** folder (on Windows, the right one is found even when OneDrive moves it).
    - **Terminal**: go to the folder you want Gemini to work on and run
      ```sh
      npx github:svalbard211-source/gemini-pc
      ```
 
 The page opens by itself at `http://127.0.0.1:8077`. To stop, close the terminal window or press Ctrl+C.
+
+**A warning when you double-click?** The launchers are not signed, so your system may ask first:
+- **macOS**: right-click the file > Open, then Open. Or System Settings > Privacy & Security > Open Anyway.
+- **Windows** (SmartScreen, "Windows protected your PC"): More info > Run anyway.
+- **Linux**: the `.sh` file often opens in the text editor. Right-click it > Run as a Program, or run `sh start-linux.sh` in a terminal.
 
 **Just want to look?** `npx github:svalbard211-source/gemini-pc --demo` replays a sample conversation, with no Google account and no file touched.
 
@@ -47,14 +52,15 @@ The page opens by itself at `http://127.0.0.1:8077`. To stop, close the terminal
 | `--no-open` | do not open the browser |
 | `--agy <path>` | where Antigravity CLI is, if it is not found (or the `AGY_PATH` variable) |
 | `--demo` | sample conversation, no account needed |
-| `--log <file>` | write a debug log (off by default) |
+| `--log [file]` | write a debug log (off by default; the file name is optional, default `gemini-pc.log`) |
 
 With the double-click launchers, change the folder by editing the `WORK_DIR` line at the top of the file.
 
 ## Privacy and safety
 
 - The page only listens on your own computer (`127.0.0.1`). Other devices and websites cannot reach it: each launch uses a secret token, and the server checks where requests come from.
-- Gemini PC never uses an API key. It even removes `GEMINI_API_KEY`, `GOOGLE_API_KEY` and similar variables before starting the agent, so your subscription is always what is used.
+- On a shared computer, the other accounts of that same machine could open the page while Gemini PC is running. Use it on a computer only you use, or stop it when you are done.
+- Gemini PC never uses an API key. It even removes `GEMINI_API_KEY`, `GOOGLE_API_KEY` and similar variables before starting the agent, so your subscription is always what is used. `GOOGLE_CLOUD_PROJECT` is kept: it is not a key, and some Workspace / Code Assist accounts need it.
 - Nothing is written to disk by Gemini PC itself (no log unless you ask for one). Your messages go to Google through Antigravity CLI, under Google's terms.
 - Gemini can make mistakes. Read each approval card before you click Allow, and keep backups of important files.
 

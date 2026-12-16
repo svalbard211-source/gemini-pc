@@ -15,7 +15,8 @@ const MAX_DIFF = 100000;                    // characters kept per side of a dif
 const DEMO_AGENT = path.join(__dirname, 'demo-agent.js');
 
 // Never hand an API key to the agent: it must always use the Google account (subscription).
-const KEY_VARS = /^(GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENAI_.*|GOOGLE_CLOUD_.*|GOOGLE_APPLICATION_CREDENTIALS|ANTIGRAVITY_API_KEY)$/i;
+// GOOGLE_CLOUD_PROJECT is kept: it is not a key, and some Workspace / Code Assist accounts need it.
+const KEY_VARS = /^(GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENAI_.*|GOOGLE_CLOUD_(?!PROJECT$).*|GOOGLE_APPLICATION_CREDENTIALS|ANTIGRAVITY_API_KEY)$/i;
 function cleanEnv(source = process.env) {
   const env = {};
   for (const [k, v] of Object.entries(source)) if (!KEY_VARS.test(k)) env[k] = v;

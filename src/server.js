@@ -12,6 +12,7 @@ const MAX_PROMPT = 32000;            // characters
 const MAX_EVENTS = 1500;             // conversation events kept in memory (to redraw the page)
 const MAX_HISTORY_CHARS = 3e6;
 const MAX_CLIENTS = 20;
+const PORT_TRIES = 20;               // other ports tried after the requested one if it is taken
 
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -59,7 +60,7 @@ function readBody(req) {
 }
 
 /**
- * Starts the server. Resolves with { port, url, close() }.
+ * Starts the server. Resolves with { port, url, host (the AgentHost), close() }.
  * o: { dir, port, lang (null = automatic), agy, demo, version, log, onListening }
  */
 function startServer(o) {
@@ -133,7 +134,8 @@ function startServer(o) {
 
       if (req.method === 'GET' && url.pathname === '/') {
         const config = { token, dir: o.dir, lang: o.lang || null, version: o.version, demo: !!o.demo, platform: process.platform };
-        const html = pageTemplate.replace('__CONFIG__', escapeAttr(JSON.stringify(config)));
+        // Function replacer: a "$&" or "$'" in the folder name must stay as it is.
+        const html = pageTemplate.replace('__CONFIG__', () => escapeAttr(JSON.stringify(config)));
         res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'text/html; charset=utf-8' });
         return res.end(html);
       }
@@ -152,6 +154,7 @@ function startServer(o) {
         send(res, { type: 'clear' });
         if (truncated) send(res, { type: 'truncated' });
         for (const ev of history) send(res, ev);
+        send(res, { type: 'history_end' });
         clients.add(res);
         const ping = setInterval(() => res.write(': ping\n\n'), 25000);
         req.on('close', () => { clearInterval(ping); clients.delete(res); });
@@ -175,33 +178,49 @@ function startServer(o) {
       else res.end();
     }
   });
-  server.requestTimeout = 0;   // the event stream stays open
+  // Time allowed to receive a whole request (headers and body). The event stream is not concerned:
+  // its request (a GET without body) is complete at once, only the answer stays open.
+  server.requestTimeout = 30000;
   server.headersTimeout = 20000;
 
   return new Promise((resolve, reject) => {
-    let tries = 0;
-    const listen = p => {
-      server.once('error', e => {
-        if (e.code === 'EADDRINUSE' && tries++ < 20) { log('port ' + p + ' busy'); listen(p + 1); }
-        else reject(e);
-      });
-      server.listen(p, '127.0.0.1', () => {
-        server.removeAllListeners('error');
-        server.on('error', e => log('server: ' + e.message));
-        port = server.address().port;
-        host.start();
-        resolve({
-          port,
-          url: 'http://127.0.0.1:' + port + '/',
-          close() {
-            host.shutdown();
-            for (const c of clients) c.end();
-            server.close();
-          },
-        });
+    const first = o.port === undefined ? 8077 : o.port;
+    if (!Number.isInteger(first) || first < 0 || first > 65535) {
+      return reject(Object.assign(new Error('invalid port: ' + first), { code: 'BAD_PORT' }));
+    }
+    const last = first === 0 ? 0 : Math.min(65535, first + PORT_TRIES);
+    let p = first;
+    // One 'listening' handler for all the attempts: the agent must start only once.
+    const onError = e => {
+      if (e.code === 'EADDRINUSE' && p < last) {
+        log('port ' + p + ' busy');
+        server.listen(++p, '127.0.0.1');
+        return;
+      }
+      server.removeListener('error', onError);
+      server.removeListener('listening', onListening);
+      if (e.code === 'EADDRINUSE') e = Object.assign(new Error('no free port from ' + first + ' to ' + last), { code: 'NO_FREE_PORT', first, last });
+      reject(e);
+    };
+    const onListening = () => {
+      server.removeListener('error', onError);
+      server.on('error', e => log('server: ' + e.message));
+      port = server.address().port;
+      host.start();
+      resolve({
+        port,
+        url: 'http://127.0.0.1:' + port + '/',
+        host,
+        close() {
+          host.shutdown();
+          for (const c of clients) c.end();
+          server.close();
+        },
       });
     };
-    listen(o.port);
+    server.on('error', onError);
+    server.once('listening', onListening);
+    server.listen(p, '127.0.0.1');
   });
 }
 
